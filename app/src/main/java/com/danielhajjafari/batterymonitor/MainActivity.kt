@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private val samples = ArrayList<Float>()
     private val trendSamples = ArrayList<BatterySample>()
     private var lastPersistAt = 0L
+    private var dashboardReady = false
     private val historyPrefs by lazy { getSharedPreferences("battery_history", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
@@ -80,8 +81,7 @@ class MainActivity : Activity() {
         createNotificationChannel()
         requestNotificationPermissionIfNeeded()
         restoreHistory()
-        buildScreen()
-        refreshBattery()
+        showStartupScreen()
     }
 
     override fun onResume() {
@@ -93,6 +93,34 @@ class MainActivity : Activity() {
     override fun onPause() {
         handler.removeCallbacks(refreshTask)
         super.onPause()
+    }
+
+    private fun showStartupScreen() {
+        val splash = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(32), dp(28), dp(32))
+            setBackgroundColor(bg)
+        }
+        setContentView(splash)
+        splash.addView(BatteryLogoView(this), LinearLayout.LayoutParams(dp(176), dp(176)))
+        text(splash, "BATTERY MONITOR", 22f, Color.WHITE, true, 28, Gravity.CENTER)
+        text(splash, "پایش هوشمند باتری", 16f, green, true, 10, Gravity.CENTER)
+        text(splash, "قدرت باتری، زیر نظر شما", 13f, muted, false, 8, Gravity.CENTER)
+        val track = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(25, 45, 43))
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        splash.addView(track, LinearLayout.LayoutParams(dp(150), dp(4)).apply { topMargin = dp(34) })
+        text(splash, "SMART BATTERY ANALYTICS  •  v1.0", 9f, muted, false, 18, Gravity.CENTER)
+        handler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            buildScreen()
+            dashboardReady = true
+            refreshBattery()
+        }, 1900L)
     }
 
     private fun buildScreen() {
@@ -168,6 +196,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshBattery() {
+        if (!dashboardReady) return
         val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
@@ -446,6 +475,50 @@ class MainActivity : Activity() {
     private fun matchWrap() = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun format(value: Float, digits: Int) = String.format(Locale.US, "%." + digits + "f", value)
+
+
+    private inner class BatteryLogoView(context: Context) : View(context) {
+        private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 235, 170)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(5).toFloat()
+            setShadowLayer(dp(18).toFloat(), 0f, 0f, Color.rgb(0, 235, 170))
+        }
+        private val body = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 235, 170)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(5).toFloat()
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 235, 170)
+            style = Paint.Style.FILL
+        }
+        init { setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val w = dp(104).toFloat()
+            val h = dp(142).toFloat()
+            val left = cx - w / 2f
+            val top = cy - h / 2f
+            val rect = android.graphics.RectF(left, top, left + w, top + h)
+            canvas.drawRoundRect(rect, dp(19).toFloat(), dp(19).toFloat(), glow)
+            canvas.drawRoundRect(rect, dp(19).toFloat(), dp(19).toFloat(), body)
+            canvas.drawRoundRect(cx - dp(17), top - dp(11).toFloat(),
+                cx + dp(17), top + dp(2).toFloat(), dp(5).toFloat(), dp(5).toFloat(), fill)
+            val bolt = Path().apply {
+                moveTo(cx + dp(8), cy - dp(42))
+                lineTo(cx - dp(15), cy + dp(5))
+                lineTo(cx + dp(1), cy + dp(5))
+                lineTo(cx - dp(8), cy + dp(43))
+                lineTo(cx + dp(20), cy - dp(10))
+                lineTo(cx + dp(4), cy - dp(10))
+                close()
+            }
+            canvas.drawPath(bolt, fill)
+        }
+    }
 
     private inner class HistoryView(context: Context) : View(context) {
         private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
