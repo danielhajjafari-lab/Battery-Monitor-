@@ -207,7 +207,7 @@ class MainActivity : Activity() {
             }
             while (samples.size > 48) samples.removeAt(0)
             while (trendSamples.size > 120) trendSamples.removeAt(0)
-            lastPersistAt = trendSamples.lastOrNull()?.first ?: 0L
+            lastPersistAt = trendSamples.lastOrNull()?.time ?: 0L
         } catch (_: Exception) {
             samples.clear()
             trendSamples.clear()
@@ -224,9 +224,9 @@ class MainActivity : Activity() {
         val saved = JSONArray()
         trendSamples.forEach { sample ->
             saved.put(JSONObject().apply {
-                put("time", sample.first)
-                put("level", sample.second)
-                put("status", sample.third)
+                put("time", sample.time)
+                put("level", sample.level)
+                put("status", sample.status)
                 put("current", sample.currentMa.toDouble())
             })
         }
