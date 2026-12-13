@@ -27,3 +27,5 @@ The GitHub Actions workflow builds a debug APK and publishes it as a workflow ar
 - Live battery telemetry and 24-hour local history.
 - Configurable low-charge and high-temperature notifications while the app is open.
 - Manual design/measured capacity inputs for a clearly labeled estimated health ratio.
+
+- Premium AMOLED startup screen with custom neon battery mark.
