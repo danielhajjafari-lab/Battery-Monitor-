@@ -206,7 +206,7 @@ class MainActivity : Activity() {
                 }
             }
             while (samples.size > 48) samples.removeAt(0)
-            while (trendSamples.size > 120) trendSamples.removeAt(0)
+            while (trendSamples.size > 1440) trendSamples.removeAt(0)
             lastPersistAt = trendSamples.lastOrNull()?.time ?: 0L
         } catch (_: Exception) {
             samples.clear()
@@ -217,10 +217,10 @@ class MainActivity : Activity() {
     private fun recordHistory(level: Int, status: Int, currentMa: Float?) {
         if (level !in 0..100 || currentMa == null) return
         val now = System.currentTimeMillis()
-        if (lastPersistAt != 0L && now - lastPersistAt < 30_000L) return
+        if (lastPersistAt != 0L && now - lastPersistAt < 60_000L) return
         lastPersistAt = now
         trendSamples.add(BatterySample(now, level, status, currentMa))
-        while (trendSamples.size > 120) trendSamples.removeAt(0)
+        while (trendSamples.size > 1440) trendSamples.removeAt(0)
         val saved = JSONArray()
         trendSamples.forEach { sample ->
             saved.put(JSONObject().apply {
