@@ -1,6 +1,13 @@
 package com.danielhajjafari.batterymonitor
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.EditText
+import android.widget.Button
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Build
@@ -43,6 +50,14 @@ class MainActivity : Activity() {
     private lateinit var estimateText: TextView
     private lateinit var history: HistoryView
     private lateinit var historyInfoText: TextView
+    private lateinit var healthEstimateText: TextView
+    private lateinit var lowLevelInput: EditText
+    private lateinit var hotTempInput: EditText
+    private lateinit var designCapacityInput: EditText
+    private lateinit var measuredCapacityInput: EditText
+    private val settingsPrefs by lazy { getSharedPreferences("battery_settings", Context.MODE_PRIVATE) }
+    private val notificationManager by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
+    private val notificationChannelId = "battery_monitor_alerts"
     private val samples = ArrayList<Float>()
     private val trendSamples = ArrayList<BatterySample>()
     private var lastPersistAt = 0L
@@ -62,6 +77,8 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and
             View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
         batteryManager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        createNotificationChannel()
+        requestNotificationPermissionIfNeeded()
         restoreHistory()
         buildScreen()
         refreshBattery()
@@ -129,6 +146,23 @@ class MainActivity : Activity() {
         energyText = text(details, "انرژی: ناموجود", 14f, Color.WHITE, false, 8)
         estimateText = text(details, "زمان باقی‌مانده: در حال محاسبه…", 14f, Color.WHITE, false, 8)
         text(details, "ظرفیت واقعی و چرخه شارژ فقط در صورت پشتیبانی دستگاه قابل گزارش هستند.", 11f, muted, false, 10)
+        text(root, "تنظیمات و هشدارها", 18f, Color.WHITE, true, 22)
+        val settingsCard = card()
+        root.addView(settingsCard, matchWrap())
+        lowLevelInput = settingInput(settingsCard, "هشدار شارژ پایین (%)", settingsPrefs.getInt("low_level", 20).toString())
+        hotTempInput = settingInput(settingsCard, "هشدار دمای بالا (°C)", settingsPrefs.getInt("hot_temp", 45).toString())
+        designCapacityInput = settingInput(settingsCard, "ظرفیت اسمی باتری (mAh)", settingsPrefs.getInt("design_capacity", 0).takeIf { it > 0 }?.toString() ?: "")
+        measuredCapacityInput = settingInput(settingsCard, "ظرفیت اندازه‌گیری‌شده (mAh)", settingsPrefs.getInt("measured_capacity", 0).takeIf { it > 0 }?.toString() ?: "")
+        healthEstimateText = text(settingsCard, "سلامت تخمینی: برای محاسبه ظرفیت‌ها را وارد کن.", 13f, green, true, 10)
+        updateHealthEstimate()
+        val saveSettings = Button(this).apply {
+            text = "ذخیره تنظیمات"
+            setTextColor(Color.BLACK)
+            setBackgroundColor(green)
+            setOnClickListener { saveBatterySettings() }
+        }
+        settingsCard.addView(saveSettings, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12) })
+        text(settingsCard, "هشدارها هنگام باز بودن برنامه بررسی می‌شوند. اعلان پس‌زمینهٔ دائمی برای مصرف کمتر باتری فعال نیست.", 10f, muted, false, 10)
         text(root, "داده‌ها مستقیماً از Android BatteryManager خوانده می‌شوند.", 11f, muted, false, 20, Gravity.CENTER)
     }
 
@@ -187,6 +221,7 @@ class MainActivity : Activity() {
         }
         recordHistory(pct, status, currentMa)
         updateEstimate(pct, status)
+        checkBatteryAlerts(pct, temp)
     }
 
     private fun restoreHistory() {
@@ -275,6 +310,96 @@ class MainActivity : Activity() {
         val minutes = remainingMinutes % 60
         val prefix = if (charging) "تخمین تا شارژ کامل" else "تخمین تا اتمام شارژ"
         estimateText.text = "$prefix: حدود $hours ساعت و $minutes دقیقه"
+    }
+
+    private fun settingInput(parent: LinearLayout, hintText: String, initial: String): EditText {
+        val input = EditText(this).apply {
+            hint = hintText
+            setText(initial)
+            setHintTextColor(muted)
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(8, 15, 18))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.rgb(38, 67, 67))
+            }
+        }
+        parent.addView(input, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        return input
+    }
+
+    private fun saveBatterySettings() {
+        val low = lowLevelInput.text.toString().toIntOrNull()?.coerceIn(5, 50) ?: 20
+        val hot = hotTempInput.text.toString().toIntOrNull()?.coerceIn(35, 65) ?: 45
+        val design = designCapacityInput.text.toString().toIntOrNull()?.coerceIn(500, 30000) ?: 0
+        val measured = measuredCapacityInput.text.toString().toIntOrNull()?.coerceIn(500, 30000) ?: 0
+        settingsPrefs.edit()
+            .putInt("low_level", low)
+            .putInt("hot_temp", hot)
+            .putInt("design_capacity", design)
+            .putInt("measured_capacity", measured)
+            .apply()
+        updateHealthEstimate()
+        android.widget.Toast.makeText(this, "تنظیمات ذخیره شد", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateHealthEstimate() {
+        if (!::healthEstimateText.isInitialized) return
+        val design = settingsPrefs.getInt("design_capacity", 0)
+        val measured = settingsPrefs.getInt("measured_capacity", 0)
+        healthEstimateText.text = if (design > 0 && measured > 0) {
+            val health = (measured * 100f / design).coerceIn(0f, 150f)
+            "سلامت تخمینی بر اساس ظرفیت واردشده: " + format(health, 0) + "٪"
+        } else {
+            "سلامت تخمینی: برای محاسبه، ظرفیت اسمی و اندازه‌گیری‌شده را وارد کن."
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                notificationChannelId, "هشدارهای باتری", NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "هشدار دما و سطح شارژ باتری" }
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 410)
+        }
+    }
+
+    private fun sendBatteryAlert(id: Int, title: String, message: String, key: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val now = System.currentTimeMillis()
+        val previous = settingsPrefs.getLong(key, 0L)
+        if (now - previous < 30L * 60L * 1000L) return
+        settingsPrefs.edit().putLong(key, now).apply()
+        val notification = Notification.Builder(this, notificationChannelId)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_low_battery)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setAutoCancel(true)
+            .build()
+        notificationManager.notify(id, notification)
+    }
+
+    private fun checkBatteryAlerts(level: Int, temperatureTenths: Int) {
+        if (level in 0..settingsPrefs.getInt("low_level", 20)) {
+            sendBatteryAlert(1, "شارژ باتری کم است", "سطح شارژ به $level٪ رسیده است.", "last_low_alert")
+        }
+        val tempC = if (temperatureTenths >= 0) temperatureTenths / 10 else -1
+        if (tempC >= settingsPrefs.getInt("hot_temp", 45)) {
+            sendBatteryAlert(2, "دمای باتری بالاست", "دمای گزارش‌شده باتری $tempC°C است.", "last_hot_alert")
+        }
     }
 
     private fun metric(parent: LinearLayout, title: String, initial: String, unit: String): TextView {
