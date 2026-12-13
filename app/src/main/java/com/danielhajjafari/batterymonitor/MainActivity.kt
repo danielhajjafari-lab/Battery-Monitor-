@@ -22,6 +22,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 
+private data class BatterySample(val time: Long, val level: Int, val status: Int, val currentMa: Float)
+
 class MainActivity : Activity() {
     private val bg = Color.rgb(5, 9, 12)
     private val panel = Color.rgb(14, 22, 26)
@@ -42,7 +44,7 @@ class MainActivity : Activity() {
     private lateinit var history: HistoryView
     private lateinit var historyInfoText: TextView
     private val samples = ArrayList<Float>()
-    private val trendSamples = ArrayList<Triple<Long, Int, Int>>()
+    private val trendSamples = ArrayList<BatterySample>()
     private var lastPersistAt = 0L
     private val historyPrefs by lazy { getSharedPreferences("battery_history", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -200,7 +202,7 @@ class MainActivity : Activity() {
                 val status = item.optInt("status", -1)
                 if (current.isFinite()) {
                     samples.add(current.toFloat())
-                    trendSamples.add(Triple(time, level, status))
+                    trendSamples.add(BatterySample(time, level, status, current.toFloat()))
                 }
             }
             while (samples.size > 48) samples.removeAt(0)
@@ -217,7 +219,7 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         if (lastPersistAt != 0L && now - lastPersistAt < 30_000L) return
         lastPersistAt = now
-        trendSamples.add(Triple(now, level, status))
+        trendSamples.add(BatterySample(now, level, status, currentMa))
         while (trendSamples.size > 120) trendSamples.removeAt(0)
         val saved = JSONArray()
         trendSamples.forEach { sample ->
@@ -225,7 +227,7 @@ class MainActivity : Activity() {
                 put("time", sample.first)
                 put("level", sample.second)
                 put("status", sample.third)
-                put("current", currentMa.toDouble())
+                put("current", sample.currentMa.toDouble())
             })
         }
         historyPrefs.edit().putString("samples", saved.toString()).apply()
@@ -239,7 +241,7 @@ class MainActivity : Activity() {
         } else {
             "نمونه‌های ذخیره‌شده: $count  •  آخرین ثبت: " +
                 java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
-                    .format(java.util.Date(trendSamples.last().first))
+                    .format(java.util.Date(trendSamples.last().time))
         }
     }
 
@@ -250,8 +252,8 @@ class MainActivity : Activity() {
         }
         val first = trendSamples.first()
         val last = trendSamples.last()
-        val elapsed = last.first - first.first
-        val change = last.second - first.second
+        val elapsed = last.time - first.time
+        val change = last.level - first.level
         if (elapsed < 5L * 60L * 1000L || kotlin.math.abs(change) < 1) {
             estimateText.text = "زمان باقی‌مانده: در حال جمع‌آوری داده پایدار"
             return
