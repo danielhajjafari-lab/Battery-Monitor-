@@ -3,6 +3,9 @@ package com.danielhajjafari.batterymonitor
 import android.app.Activity
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
 import android.os.Handler
 import android.os.Looper
 import android.content.Context
@@ -37,7 +40,11 @@ class MainActivity : Activity() {
     private lateinit var energyText: TextView
     private lateinit var estimateText: TextView
     private lateinit var history: HistoryView
+    private lateinit var historyInfoText: TextView
     private val samples = ArrayList<Float>()
+    private val trendSamples = ArrayList<Triple<Long, Int, Int>>()
+    private var lastPersistAt = 0L
+    private val historyPrefs by lazy { getSharedPreferences("battery_history", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
         override fun run() {
@@ -53,6 +60,7 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and
             View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
         batteryManager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        restoreHistory()
         buildScreen()
         refreshBattery()
     }
@@ -108,7 +116,10 @@ class MainActivity : Activity() {
         root.addView(chartCard, matchWrap())
         history = HistoryView(this)
         chartCard.addView(history, LinearLayout.LayoutParams(-1, dp(150)))
-        text(chartCard, "نمونه‌برداری زنده؛ مقادیر مطابق گزارش سیستم", 11f, muted, false, 8)
+        history.setSamples(samples.toList())
+        historyInfoText = text(chartCard, "تاریخچه هنوز ثبت نشده است", 11f, muted, false, 8)
+        text(chartCard, "ثبت خودکار نمونه‌ها در حافظه گوشی؛ نگهداری حداکثر ۲۴ ساعت", 10f, muted, false, 5)
+        updateHistoryLabel()
 
         text(root, "انرژی و تخمین‌ها", 18f, Color.WHITE, true, 22)
         val details = card()
@@ -161,24 +172,107 @@ class MainActivity : Activity() {
         capacityText.text = if (chargeUah != Int.MIN_VALUE && chargeUah >= 0)
             format(chargeUah / 1000f, 0) else "ناموجود"
 
-        val energyNwh = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
+        val energyNwh = if (Build.VERSION.SDK_INT >= 28)
+            batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER) else -1L
         energyText.text = if (energyNwh > 0L)
             "انرژی باقی‌مانده: " + format(energyNwh / 1_000_000_000f, 3) + " Wh"
         else "انرژی باقی‌مانده: ناموجود"
-
-        estimateText.text = when {
-            currentMa == null || pct < 0 || kotlin.math.abs(currentMa) < 10f ->
-                "زمان باقی‌مانده: داده کافی نیست"
-            status == BatteryManager.BATTERY_STATUS_CHARGING ->
-                "زمان تا شارژ کامل: تخمین پس از جمع‌آوری داده"
-            else -> "زمان تا اتمام: تخمین پس از جمع‌آوری داده"
-        }
 
         if (currentMa != null) {
             samples.add(currentMa)
             if (samples.size > 48) samples.removeAt(0)
             history.setSamples(samples.toList())
         }
+        recordHistory(pct, status, currentMa)
+        updateEstimate(pct, status)
+    }
+
+    private fun restoreHistory() {
+        try {
+            val saved = JSONArray(historyPrefs.getString("samples", "[]"))
+            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            for (i in 0 until saved.length()) {
+                val item = saved.optJSONObject(i) ?: continue
+                val time = item.optLong("time", 0L)
+                if (time < cutoff) continue
+                val current = item.optDouble("current", Double.NaN)
+                val level = item.optInt("level", -1)
+                val status = item.optInt("status", -1)
+                if (current.isFinite()) {
+                    samples.add(current.toFloat())
+                    trendSamples.add(Triple(time, level, status))
+                }
+            }
+            while (samples.size > 48) samples.removeAt(0)
+            while (trendSamples.size > 120) trendSamples.removeAt(0)
+            lastPersistAt = trendSamples.lastOrNull()?.first ?: 0L
+        } catch (_: Exception) {
+            samples.clear()
+            trendSamples.clear()
+        }
+    }
+
+    private fun recordHistory(level: Int, status: Int, currentMa: Float?) {
+        if (level !in 0..100 || currentMa == null) return
+        val now = System.currentTimeMillis()
+        if (lastPersistAt != 0L && now - lastPersistAt < 30_000L) return
+        lastPersistAt = now
+        trendSamples.add(Triple(now, level, status))
+        while (trendSamples.size > 120) trendSamples.removeAt(0)
+        val saved = JSONArray()
+        trendSamples.forEach { sample ->
+            saved.put(JSONObject().apply {
+                put("time", sample.first)
+                put("level", sample.second)
+                put("status", sample.third)
+                put("current", currentMa.toDouble())
+            })
+        }
+        historyPrefs.edit().putString("samples", saved.toString()).apply()
+        updateHistoryLabel()
+    }
+
+    private fun updateHistoryLabel() {
+        val count = trendSamples.size
+        historyInfoText.text = if (count == 0) {
+            "تاریخچه هنوز ثبت نشده است؛ ثبت خودکار آغاز می‌شود."
+        } else {
+            "نمونه‌های ذخیره‌شده: $count  •  آخرین ثبت: " +
+                java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
+                    .format(java.util.Date(trendSamples.last().first))
+        }
+    }
+
+    private fun updateEstimate(level: Int, status: Int) {
+        if (level !in 0..100 || trendSamples.size < 2) {
+            estimateText.text = "زمان باقی‌مانده: برای تخمین، چند دقیقه داده لازم است"
+            return
+        }
+        val first = trendSamples.first()
+        val last = trendSamples.last()
+        val elapsed = last.first - first.first
+        val change = last.second - first.second
+        if (elapsed < 5L * 60L * 1000L || kotlin.math.abs(change) < 1) {
+            estimateText.text = "زمان باقی‌مانده: در حال جمع‌آوری داده پایدار"
+            return
+        }
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        if ((charging && change <= 0) || (!charging && change >= 0)) {
+            estimateText.text = "زمان باقی‌مانده: روند شارژ هنوز پایدار نیست"
+            return
+        }
+        val hoursForFullPercent = elapsed / 3_600_000.0 / kotlin.math.abs(change).toDouble()
+        val remainingPercent = if (charging) 100 - level else level
+        if (remainingPercent <= 0) {
+            estimateText.text = if (charging) "باتری شارژ کامل است" else "باتری تقریباً خالی است"
+            return
+        }
+        val remainingMinutes = (hoursForFullPercent * remainingPercent * 60.0).toLong()
+        val hours = remainingMinutes / 60
+        val minutes = remainingMinutes % 60
+        val prefix = if (charging) "تخمین تا شارژ کامل" else "تخمین تا اتمام شارژ"
+        estimateText.text = "$prefix: حدود $hours ساعت و $minutes دقیقه"
     }
 
     private fun metric(parent: LinearLayout, title: String, initial: String, unit: String): TextView {
