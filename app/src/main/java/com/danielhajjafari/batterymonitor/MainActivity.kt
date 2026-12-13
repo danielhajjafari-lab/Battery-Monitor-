@@ -154,6 +154,7 @@ class MainActivity : Activity() {
         designCapacityInput = settingInput(settingsCard, "ظرفیت اسمی باتری (mAh)", settingsPrefs.getInt("design_capacity", 0).takeIf { it > 0 }?.toString() ?: "")
         measuredCapacityInput = settingInput(settingsCard, "ظرفیت اندازه‌گیری‌شده (mAh)", settingsPrefs.getInt("measured_capacity", 0).takeIf { it > 0 }?.toString() ?: "")
         healthEstimateText = text(settingsCard, "سلامت تخمینی: برای محاسبه ظرفیت‌ها را وارد کن.", 13f, green, true, 10)
+        text(settingsCard, "ظرفیت اندازه‌گیری‌شده را فقط پس از آزمون کامل شارژ و تخلیه وارد کن؛ این عدد از سیستم خوانده نمی‌شود.", 10f, muted, false, 6)
         updateHealthEstimate()
         val saveSettings = Button(this).apply {
             text = "ذخیره تنظیمات"
