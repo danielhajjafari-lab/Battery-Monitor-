@@ -28,8 +28,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
+import java.io.File
 
 private data class BatterySample(val time: Long, val level: Int, val status: Int, val currentMa: Float)
+private data class ChargerInput(val voltageV: Float?, val powerW: Float?)
 
 class MainActivity : Activity() {
     private val bg = Color.rgb(5, 9, 12)
@@ -43,6 +45,8 @@ class MainActivity : Activity() {
     private lateinit var currentText: TextView
     private lateinit var voltageText: TextView
     private lateinit var powerText: TextView
+    private lateinit var chargerVoltageText: TextView
+    private lateinit var chargerPowerText: TextView
     private lateinit var tempText: TextView
     private lateinit var healthText: TextView
     private lateinit var capacityText: TextView
@@ -150,7 +154,13 @@ class MainActivity : Activity() {
         root.addView(live, matchWrap())
         currentText = metric(live, "جریان", "—", "mA")
         voltageText = metric(live, "ولتاژ", "—", "V")
-        powerText = metric(live, "توان", "—", "W")
+        powerText = metric(live, "توان باتری", "—", "W")
+
+        text(root, "ورودی شارژر", 18f, Color.WHITE, true, 18)
+        val chargerRow = row()
+        root.addView(chargerRow, matchWrap())
+        chargerVoltageText = metric(chargerRow, "ولتاژ ورودی", "—", "V")
+        chargerPowerText = metric(chargerRow, "توان ورودی", "—", "W")
 
         val thermal = row()
         root.addView(thermal, matchWrap())
@@ -223,6 +233,17 @@ class MainActivity : Activity() {
         voltageText.text = volts?.let { format(it, 2) } ?: "ناموجود"
         val watts = if (currentMa != null && volts != null) kotlin.math.abs(currentMa * volts / 1000f) else null
         powerText.text = watts?.let { format(it, 2) } ?: "ناموجود"
+        val chargerInput = if (plugged != 0) readChargerInput() else null
+        chargerVoltageText.text = when {
+            plugged == 0 -> "متصل نیست"
+            chargerInput?.voltageV != null -> format(chargerInput.voltageV, 2)
+            else -> "ناموجود"
+        }
+        chargerPowerText.text = when {
+            plugged == 0 -> "متصل نیست"
+            chargerInput?.powerW != null -> format(chargerInput.powerW, 2)
+            else -> "ناموجود"
+        }
         tempText.text = if (temp >= 0) format(temp / 10f, 1) else "ناموجود"
         healthText.text = when (health) {
             BatteryManager.BATTERY_HEALTH_GOOD -> "سالم"
@@ -252,6 +273,40 @@ class MainActivity : Activity() {
         recordHistory(pct, status, currentMa)
         updateEstimate(pct, status)
         checkBatteryAlerts(pct, temp)
+    }
+
+    // Reads only device-exposed USB/charger telemetry; inaccessible sysfs values remain unavailable.
+    private fun readChargerInput(): ChargerInput? {
+        val supplyPaths = listOf(
+            "/sys/class/power_supply/usb",
+            "/sys/class/power_supply/usb_pd",
+            "/sys/class/power_supply/charger",
+            "/sys/class/power_supply/dc"
+        )
+        for (base in supplyPaths) {
+            val voltageRaw = readPowerSupplyValue("$base/voltage_now")
+            val currentRaw = readPowerSupplyValue("$base/current_now")
+            val powerRaw = readPowerSupplyValue("$base/power_now")
+            val voltageV = voltageRaw?.let { raw ->
+                when {
+                    raw > 100_000L -> raw / 1_000_000f
+                    raw > 1_000L -> raw / 1_000f
+                    else -> null
+                }
+            }
+            val powerW = when {
+                powerRaw != null && powerRaw > 0L -> powerRaw / 1_000_000f
+                voltageV != null && currentRaw != null && currentRaw != 0L ->
+                    kotlin.math.abs(voltageV * currentRaw / 1_000_000f)
+                else -> null
+            }
+            if (voltageV != null || powerW != null) return ChargerInput(voltageV, powerW)
+        }
+        return null
+    }
+
+    private fun readPowerSupplyValue(path: String): Long? {
+        return try { File(path).readText().trim().toLongOrNull() } catch (_: Exception) { null }
     }
 
     private fun restoreHistory() {
