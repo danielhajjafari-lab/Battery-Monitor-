@@ -31,7 +31,7 @@ import java.util.Locale
 import java.io.File
 
 private data class BatterySample(val time: Long, val level: Int, val status: Int, val currentMa: Float)
-private data class ChargerInput(val voltageV: Float?, val powerW: Float?)
+private data class ChargerInput(val voltageV: Float?, val currentA: Float?, val powerW: Float?)
 
 class MainActivity : Activity() {
     private val bg = Color.rgb(5, 9, 12)
@@ -46,7 +46,10 @@ class MainActivity : Activity() {
     private lateinit var voltageText: TextView
     private lateinit var powerText: TextView
     private lateinit var chargerVoltageText: TextView
+    private lateinit var chargerCurrentText: TextView
     private lateinit var chargerPowerText: TextView
+    private lateinit var chargerSessionText: TextView
+    private var chargerSessionStartedAt = 0L
     private lateinit var tempText: TextView
     private lateinit var healthText: TextView
     private lateinit var capacityText: TextView
@@ -71,7 +74,7 @@ class MainActivity : Activity() {
     private val refreshTask = object : Runnable {
         override fun run() {
             refreshBattery()
-            handler.postDelayed(this, 2000L)
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -96,6 +99,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         handler.removeCallbacks(refreshTask)
+        chargerSessionStartedAt = 0L
         super.onPause()
     }
 
@@ -160,7 +164,9 @@ class MainActivity : Activity() {
         val chargerRow = row()
         root.addView(chargerRow, matchWrap())
         chargerVoltageText = metric(chargerRow, "ولتاژ ورودی", "—", "V")
+        chargerCurrentText = metric(chargerRow, "جریان ورودی", "—", "A")
         chargerPowerText = metric(chargerRow, "توان ورودی", "—", "W")
+        chargerSessionText = text(root, "اندازه‌گیری ورودی شارژر با اتصال شارژر آغاز می‌شود؛ حداکثر ۵ دقیقه و فقط هنگام باز بودن برنامه.", 11f, muted, false, 4)
 
         val thermal = row()
         root.addView(thermal, matchWrap())
@@ -233,16 +239,29 @@ class MainActivity : Activity() {
         voltageText.text = volts?.let { format(it, 2) } ?: "ناموجود"
         val watts = if (currentMa != null && volts != null) kotlin.math.abs(currentMa * volts / 1000f) else null
         powerText.text = watts?.let { format(it, 2) } ?: "ناموجود"
-        val chargerInput = if (plugged != 0) readChargerInput() else null
-        chargerVoltageText.text = when {
-            plugged == 0 -> "متصل نیست"
-            chargerInput?.voltageV != null -> format(chargerInput.voltageV, 2)
-            else -> "ناموجود"
-        }
-        chargerPowerText.text = when {
-            plugged == 0 -> "متصل نیست"
-            chargerInput?.powerW != null -> format(chargerInput.powerW, 2)
-            else -> "ناموجود"
+        if (plugged == 0) {
+            chargerSessionStartedAt = 0L
+            chargerVoltageText.text = "متصل نیست"
+            chargerCurrentText.text = "متصل نیست"
+            chargerPowerText.text = "متصل نیست"
+            chargerSessionText.text = "برای اندازه‌گیری، شارژر را وصل کن."
+        } else {
+            if (chargerSessionStartedAt == 0L) chargerSessionStartedAt = System.currentTimeMillis()
+            val elapsed = System.currentTimeMillis() - chargerSessionStartedAt
+            val remaining = (5L * 60L * 1000L - elapsed).coerceAtLeast(0L)
+            if (remaining == 0L) {
+                chargerVoltageText.text = "پایان"
+                chargerCurrentText.text = "پایان"
+                chargerPowerText.text = "پایان"
+                chargerSessionText.text = "اندازه‌گیری ۵ دقیقه‌ای تمام شد. برای شروع دوباره شارژر را جدا و وصل کن."
+            } else {
+                val input = readChargerInput()
+                chargerVoltageText.text = input?.voltageV?.let { format(it, 2) } ?: "ناموجود"
+                chargerCurrentText.text = input?.currentA?.let { format(it, 3) } ?: "ناموجود"
+                chargerPowerText.text = input?.powerW?.let { format(it, 2) } ?: "ناموجود"
+                val seconds = (remaining / 1000L)
+                chargerSessionText.text = "اندازه‌گیری فعال  •  زمان باقی‌مانده: ${seconds / 60}:${String.format(Locale.US, "%02d", seconds % 60)}  •  فقط هنگام حضور در برنامه"
+            }
         }
         tempText.text = if (temp >= 0) format(temp / 10f, 1) else "ناموجود"
         healthText.text = when (health) {
@@ -275,34 +294,60 @@ class MainActivity : Activity() {
         checkBatteryAlerts(pct, temp)
     }
 
-    // Reads only device-exposed USB/charger telemetry; inaccessible sysfs values remain unavailable.
+    // Reads charger-side telemetry only. Battery-side current is never used as a substitute.
     private fun readChargerInput(): ChargerInput? {
-        val supplyPaths = listOf(
-            "/sys/class/power_supply/usb",
-            "/sys/class/power_supply/usb_pd",
-            "/sys/class/power_supply/charger",
-            "/sys/class/power_supply/dc"
-        )
-        for (base in supplyPaths) {
-            val voltageRaw = readPowerSupplyValue("$base/voltage_now")
-            val currentRaw = readPowerSupplyValue("$base/current_now")
-            val powerRaw = readPowerSupplyValue("$base/power_now")
-            val voltageV = voltageRaw?.let { raw ->
+        val root = File("/sys/class/power_supply")
+        val supplies = try { root.listFiles()?.toList().orEmpty() } catch (_: Exception) { emptyList() }
+        for (supply in supplies) {
+            val base = supply.absolutePath
+            val type = readPowerSupplyText("$base/type")?.uppercase(Locale.US) ?: continue
+            if (type !in setOf("USB", "USB_C", "MAINS", "WIRELESS")) continue
+            val online = readPowerSupplyValue("$base/online")
+            if (online == 0L) continue
+
+            val voltageRaw = readFirstPowerSupplyValue(base, listOf("voltage_now", "input_voltage", "voltage"))
+            val currentRaw = readFirstPowerSupplyValue(base, listOf("input_current_now", "current_now", "input_current"))
+            val powerRaw = readFirstPowerSupplyValue(base, listOf("power_now", "input_power"))
+
+            val voltageV = voltageRaw?.takeIf { it > 0L }?.let {
                 when {
-                    raw > 100_000L -> raw / 1_000_000f
-                    raw > 1_000L -> raw / 1_000f
+                    it >= 100_000L -> it / 1_000_000f
+                    it >= 1_000L -> it / 1_000f
                     else -> null
                 }
             }
-            val powerW = when {
-                powerRaw != null && powerRaw > 0L -> powerRaw / 1_000_000f
-                voltageV != null && currentRaw != null && currentRaw != 0L ->
-                    kotlin.math.abs(voltageV * currentRaw / 1_000_000f)
-                else -> null
+            val currentA = currentRaw?.takeIf { it > 0L }?.let {
+                when {
+                    it >= 10_000L -> it / 1_000_000f
+                    it >= 10L -> it / 1_000f
+                    else -> null
+                }
             }
-            if (voltageV != null || powerW != null) return ChargerInput(voltageV, powerW)
+            val powerW = powerRaw?.takeIf { it > 0L }?.let {
+                when {
+                    it >= 10_000L -> it / 1_000_000f
+                    it >= 10L -> it / 1_000f
+                    else -> null
+                }
+            } ?: if (voltageV != null && currentA != null) voltageV * currentA else null
+
+            if (voltageV != null || currentA != null || powerW != null) {
+                return ChargerInput(voltageV, currentA, powerW)
+            }
         }
         return null
+    }
+
+    private fun readFirstPowerSupplyValue(base: String, names: List<String>): Long? {
+        for (name in names) {
+            val value = readPowerSupplyValue("$base/$name")
+            if (value != null && value > 0L) return value
+        }
+        return null
+    }
+
+    private fun readPowerSupplyText(path: String): String? {
+        return try { File(path).readText().trim() } catch (_: Exception) { null }
     }
 
     private fun readPowerSupplyValue(path: String): Long? {
